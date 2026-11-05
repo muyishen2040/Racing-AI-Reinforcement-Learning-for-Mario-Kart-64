@@ -76,7 +76,7 @@ the training scripts use.
 | `scripts/bench.py` | Measure CPU seconds per step, alone and in parallel |
 | `train_sac.py` | Soft Actor-Critic with the hybrid action space |
 | `test.py` | Evaluate a saved actor |
-| `GetExpertData.py` | Record a gamepad demonstration to a pickle |
+| `GetExpertData.py` | Record a gamepad or keyboard (`--keyboard`) demonstration to a pickle |
 | `ReplayExpertData.py` | Replay a demonstration |
 | `train_bc.py` | Behavior cloning from demonstrations |
 | `grad_cam.py` | Grad-CAM video of a demonstration |

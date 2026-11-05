@@ -50,7 +50,7 @@ CPU per step for the single-process wall-clock gain.
 - Courses other than Luigi Raceway and characters other than Mario. The
   menu sequence is parameterized and the course id is checked after
   loading, so a wrong selection raises.
-- `GetExpertData.py` with a real gamepad. It was compile-checked only.
+- `GetExpertData.py` with a real gamepad or in `--keyboard` mode. Both were compile-checked only.
 - The Docker image in `Dockerfile`. The Docker daemon was unavailable on the
   development machine.
 - The GitHub Actions workflow in `.github/workflows/ci.yml`, until the
