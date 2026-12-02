@@ -17,7 +17,7 @@ from src.model import ActorNet
 
 
 def main() -> None:
-    """Load the actor and run deterministic evaluation episodes by default."""
+    """Load the actor and run evaluation episodes with sampled actions."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("actor")
     parser.add_argument("--course", default="LuigiRaceway")
@@ -26,9 +26,10 @@ def main() -> None:
     parser.add_argument("--preview", action="store_true", help="show emulator frames in a window")
     parser.add_argument("--preview-every", type=int, default=4, help="update the window every N steps")
     parser.add_argument("--stochastic", action="store_true", help="sample actions instead of evaluating the deterministic policy")
+    parser.add_argument("--actor-activation", choices=("relu", "leaky_relu"), default="relu", help="actor activation used during training")
     args = parser.parse_args()
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    actor = ActorNet(80).to(device)
+    actor = ActorNet(80, activation=args.actor_activation).to(device)
     actor.load_state_dict(torch.load(args.actor, map_location=device, weights_only=True))
     actor.eval()
     env = make_pixel_env(args.course, render_mode="rgb_array")

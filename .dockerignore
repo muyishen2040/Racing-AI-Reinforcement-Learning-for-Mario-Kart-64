@@ -10,7 +10,14 @@ checkpoints
 docs
 *.md
 *.pth
+*.pt
+*.pt.tmp
 *.pkl
+*.so
+*.zip
+*.n64
+*.v64
+*.z64
 *.mp4
 __pycache__
 *.egg-info

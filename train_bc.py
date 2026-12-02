@@ -68,7 +68,15 @@ def main() -> None:
     parser.add_argument("--epochs", type=int, default=150)
     parser.add_argument("--eval-every", type=int, default=150)
     parser.add_argument("--checkpoint-dir", default="checkpoints/bc")
+    parser.add_argument("--seed", type=int, help="seed network initialization, sampling and dataset shuffling")
     args = parser.parse_args()
+    if args.epochs < 1 or args.eval_every < 0:
+        parser.error("epochs must be positive and eval-every must be nonnegative")
+    if args.seed is not None:
+        if not 0 <= args.seed < 2**32:
+            parser.error("--seed must be between 0 and 2**32-1")
+        np.random.seed(args.seed)
+        torch.manual_seed(args.seed)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     obs_all, action_all, q_all = load_demos(args.recordings, device)
     order = np.arange(obs_all.shape[0])
@@ -103,9 +111,11 @@ def main() -> None:
         if actor_scheduler.get_last_lr()[0] > actor_lr * 1e-2:
             actor_scheduler.step()
             critic_scheduler.step()
-        if epoch % args.eval_every == 0:
+        should_evaluate = bool(args.eval_every and epoch % args.eval_every == 0)
+        if should_evaluate or epoch == args.epochs:
             torch.save(actor.state_dict(), checkpoint_dir / f"actor_{epoch}.pth")
             torch.save(critic.state_dict(), checkpoint_dir / f"critic_{epoch}.pth")
+        if should_evaluate:
             print(f"epoch {epoch} evaluation reward {evaluate(actor, args.course, device):.2f}")
 
 

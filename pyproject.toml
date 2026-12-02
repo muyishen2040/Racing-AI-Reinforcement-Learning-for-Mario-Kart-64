@@ -17,7 +17,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-train = ["torch>=2.4", "torchvision", "tensorboard", "tqdm", "pygame"]
+train = ["torch>=2.4", "tensorboard", "tqdm", "pygame", "lz4>=4.3"]
 preview = ["pygame>=2.6"]
 test = ["pytest"]
 
