@@ -37,7 +37,7 @@ trap 'rm -rf "$tmp"' EXIT
 if [[ -n "$source_core" ]]; then
     cp -- "$source_core" "$tmp/mupen64plus_next_libretro.so"
 else
-    curl -fsSL -o "$tmp/core.zip" "$URL"
+    curl -fsSL -o "$tmp/core.zip" "$URL" || exit 1
     python3 -m zipfile -e "$tmp/core.zip" "$tmp"
 fi
 actual="$(hash_of "$tmp/mupen64plus_next_libretro.so")"
@@ -52,7 +52,8 @@ if [[ "$actual" != "$PINNED_SHA256" ]]; then
     if [[ "${MK64_ACCEPT_NEW_CORE:-0}" != "1" ]]; then
         echo "The buildbot has moved on. Rerun with MK64_ACCEPT_NEW_CORE=1 to install" >&2
         echo "the new build, then rerun pytest and update PINNED_SHA256 in $0." >&2
-        exit 1
+        # CI distinguishes a changed nightly from a failed download or extraction.
+        exit 42
     fi
     echo "MK64_ACCEPT_NEW_CORE=1: installing the new build" >&2
 fi
