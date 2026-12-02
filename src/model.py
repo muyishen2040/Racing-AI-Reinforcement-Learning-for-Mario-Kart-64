@@ -4,33 +4,37 @@ import torch.nn.functional as F
 import numpy as np
 
 class ActorNet(nn.Module):
-    def __init__(self, max_action, input_shape=(4, 128, 128), action_dim=5):
+    def __init__(self, max_action, input_shape=(4, 128, 128), action_dim=5, activation="relu"):
         super(ActorNet, self).__init__()
+        if activation not in ("relu", "leaky_relu"):
+            raise ValueError(f"Unknown actor activation: {activation}")
+        self.activation = activation
+        act = lambda: nn.LeakyReLU(negative_slope=0.01) if activation == "leaky_relu" else nn.ReLU()
         self.max_action = max_action
         self.conv_layers = nn.Sequential(
             nn.Conv2d(input_shape[0], 32, kernel_size=8, stride=4),
-            nn.ReLU(),
+            act(),
             nn.Conv2d(32, 64, kernel_size=4, stride=2),
-            nn.ReLU(),
+            act(),
             nn.Conv2d(64, 128, kernel_size=3, stride=1),
-            nn.ReLU(),
+            act(),
             nn.Flatten()
         )
         self.flattened_size = self._get_conv_output(input_shape)
         self.fc = nn.Linear(self.flattened_size, 512)
         self.mean = nn.Sequential(
             nn.Linear(512, 256),
-            nn.ReLU(),
+            act(),
             nn.Linear(256, action_dim - 3)
         )
         self.log_std = nn.Sequential(
             nn.Linear(512, 256),
-            nn.ReLU(),
+            act(),
             nn.Linear(256, action_dim - 3)
         )
         self.binary_logits = nn.Sequential(
             nn.Linear(512, 256),
-            nn.ReLU(),
+            act(),
             nn.Linear(256, 3)
         )
 
@@ -44,7 +48,8 @@ class ActorNet(nn.Module):
 
     def forward(self, state):
         x = self.conv_layers(state)
-        x = F.relu(self.fc(x))
+        x = self.fc(x)
+        x = F.leaky_relu(x, negative_slope=0.01) if self.activation == "leaky_relu" else F.relu(x)
         mean = self.mean(x)
         log_std = self.log_std(x)
         log_std = torch.clamp(log_std, -20, 2)
@@ -110,12 +115,12 @@ class CriticNet(nn.Module):
     
 
 class Actor:
-    def __init__(self, device, actor_lr, min_action, max_action):
+    def __init__(self, device, actor_lr, min_action, max_action, activation="relu"):
         self.device = device
         self.actor_lr = actor_lr
         self.min_action = min_action.to(device)
         self.max_action = max_action.to(device)
-        self.actor_net = ActorNet(self.max_action).to(device)
+        self.actor_net = ActorNet(self.max_action, activation=activation).to(device)
         # self.actor_net = torch.load('checkpoints/BC/actor_100.pth')
         self.optimizer = torch.optim.Adam(self.actor_net.parameters(), lr=self.actor_lr)
 
