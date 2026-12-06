@@ -75,13 +75,15 @@ the training scripts use.
 | `scripts/random_agent.py` | Run a random or hold-A episode, optionally recording MP4 |
 | `scripts/bench.py` | Measure CPU seconds per step, alone and in parallel |
 | `train_sac.py` | Soft Actor-Critic with the hybrid action space |
-| `test.py` | Evaluate a saved actor |
-| `GetExpertData.py` | Record a gamepad demonstration to a pickle |
+| `test.py` | Evaluate a saved actor, or the d3-mini policy with `--d3-url` |
+| `GetExpertData.py` | Record a gamepad or keyboard (`--keyboard`) demonstration to a pickle |
+| `record_interventions.py` | Let an actor drive and record only the steps where you take over at its stalls |
 | `ReplayExpertData.py` | Replay a demonstration |
 | `train_bc.py` | Behavior cloning from demonstrations |
+| `scripts/bc_per_track.py` | Train behavior-cloning models (one per track or one for all with `--joint`), plot the losses, and evaluate them |
 | `grad_cam.py` | Grad-CAM video of a demonstration |
 
-Networks live in `src/model.py`.
+Networks live in `src/model.py`. The d3-mini client lives in `src/d3_policy.py`.
 
 SAC uses reparameterized joystick actions and a score-function gradient for
 the discrete A/B/R buttons. Its entropy target treats the joystick in
@@ -129,6 +131,85 @@ This starts a fresh replay buffer and optimizers; it cannot restore the old
 run's in-memory state. By default a new run refuses to overwrite an existing
 `latest.pt`; use `--resume` or choose another `--checkpoint-dir`.
 
+## Behavior cloning with human interventions
+
+This loop adapts HG-DAgger (Kelly et al., ICRA 2019, arXiv 1810.02890). A
+human corrects the states that the learned policy actually reaches.
+
+```bash
+COURSES=(LuigiRaceway MooMooFarm KoopaTroopaBeach ChocoMountain)
+declare -A REC=([LuigiRaceway]=luigi [MooMooFarm]=moomoo [KoopaTroopaBeach]=koopa [ChocoMountain]=choco)
+train_round() {  # train_round R trains the round-R model
+  local ARGS=() C
+  for C in "${COURSES[@]}"; do
+    ARGS+=("$C=recordings/${REC[$C]}_01.pkl,$(ls interventions/$C/clip_*.pkl 2>/dev/null | paste -sd,)")
+  done
+  python scripts/bc_per_track.py --joint "${ARGS[@]}" --epochs 200 \
+    --checkpoint-dir checkpoints/joint_r$1 --output-dir outputs/joint_r$1
+}
+record_round() {  # record_round R records all tracks at once against the round-R model
+  local C
+  for C in "${COURSES[@]}"; do
+    python record_interventions.py checkpoints/joint_r$1/joint/actor_200.pth interventions/$C --course $C &
+  done
+  wait
+}
+```
+
+1. Step 1 (base model): `train_round 0` while `interventions/` is empty.
+2. Step 2 (record): `record_round 0`. A window's title starts with STALLED
+   when it waits for you.
+3. Step 3 (retrain): `train_round 1`.
+4. Step 4 (repeat): `record_round 1`, `train_round 2`, and so on.
+
+Record one session per track per round. A second session against the same
+model reaches the same first stall because the actor drives deterministically.
+
+## Zero-shot d3-mini policy
+
+`test.py --d3-url` evaluates the [vllm-sr/d3-mini](https://huggingface.co/vllm-sr/d3-mini)
+decision model without training. `src/d3_policy.py` sends the last four frames
+to a local System One server, with the goal, the controls, and examples as text.
+A score question sets joy_x and three yes/no questions set A, B, and R, so the
+action has the same `[joy_x, joy_y, A, B, R]` form as the actor's. joy_y is
+always 0. The policy decides once every `--d3-hold` env steps (default 4, about
+3.75 decisions per second) and repeats the action between decisions. The four
+frames are the frames of the last four decisions. The server runs in a
+separate virtual environment because the model pins `transformers==5.17.0`.
+
+```bash
+python3.12 -m venv .venv-d3
+.venv-d3/bin/pip install torch==2.14.1 torchvision==0.29.1 transformers==5.17.0 \
+    "accelerate>=1.10" "safetensors>=0.6" "huggingface_hub>=1.0" einops pillow opencv-python-headless \
+    flash-linear-attention==0.5.2 ninja
+CUDA_HOME=/usr/local/cuda PATH=/usr/local/cuda/bin:$PATH CAUSAL_CONV1D_FORCE_BUILD=TRUE MAX_JOBS=8 \
+    .venv-d3/bin/pip install --no-build-isolation causal-conv1d==1.7.0
+.venv-d3/bin/hf download vllm-sr/d3-mini --revision df99bf4ca4418bc6908ee68e9b7479af1f3b8800 \
+    --local-dir models/d3-mini
+scripts/serve_d3.sh                # compiles the model, warms up, and serves on port 8000
+python test.py --d3-url http://127.0.0.1:8000 --course LuigiRaceway --episodes 3
+```
+
+`scripts/serve_d3.sh` runs `scripts/d3_server_compiled.py`, which compiles the
+language layers with `torch.compile` and warms up with a request shaped like the
+client's. Give it the same `--hold` as `test.py --d3-hold`, because a request of
+another shape compiles again on its first call. `--eager` runs the package's own
+`d3_server.py` without compiling. `--model models/d3-nano` serves the 2B
+[vllm-sr/d3-nano](https://huggingface.co/vllm-sr/d3-nano), which uses the same
+runtime and prompt format:
+
+```bash
+.venv-d3/bin/hf download vllm-sr/d3-nano --revision 8198c9f763b046605b2f4827b4999971fa2c92c4 \
+    --local-dir models/d3-nano
+scripts/serve_d3.sh --model models/d3-nano
+```
+
+The server executes code from the model repository, so the download pins a
+revision. `flash-linear-attention` and `causal-conv1d` provide GPU kernels.
+transformers uses them whenever they are installed, so uninstall them to run
+the server on the CPU. causal-conv1d publishes no wheel for torch 2.14, so
+the command above compiles it with the local CUDA toolkit (`nvcc`).
+
 ## Live preview over VNC
 
 The optional preview shows full-colour emulator frames while the agent still
@@ -155,8 +236,12 @@ python test.py luigi_raceway_sac_step_247898.pt --course LuigiRaceway --episodes
 ```
 
 Evaluation uses deterministic actions by default; add `--stochastic` to sample
-actions. The released actor contains inference weights only. To resume training,
+actions and `--seed` to fix the samples. A deterministic evaluation repeats
+the same race exactly (`docs/validation.md`). The released actor contains inference weights only. To resume training,
 use a full recovery checkpoint instead. Episodes are capped at 2,500 steps.
+
+`test.py` writes a JSON Lines log to `outputs/eval/<time>.jsonl` or to the
+path given with `--log`.
 
 For an EC2 instance, run TigerVNC on the instance bound to localhost and
 connect from your computer through an SSH tunnel. For example, after

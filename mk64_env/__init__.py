@@ -8,7 +8,7 @@ Importing this package registers two environment ids per course, for example
 from gymnasium.envs.registration import register
 
 from mk64_env.core import ControllerInput, EmulatorCore
-from mk64_env.env import DISCRETE_ACTIONS, MarioKartDiscreteEnv, MarioKartEnv
+from mk64_env.env import DISCRETE_ACTIONS, EnvSnapshot, MarioKartDiscreteEnv, MarioKartEnv
 from mk64_env.menu import CHARACTERS, COURSES
 from mk64_env.ram import RaceState, read_race_state
 
@@ -18,6 +18,7 @@ __all__ = [
     "DISCRETE_ACTIONS",
     "ControllerInput",
     "EmulatorCore",
+    "EnvSnapshot",
     "MarioKartDiscreteEnv",
     "MarioKartEnv",
     "RaceState",
