@@ -1,24 +1,29 @@
 """Behavior cloning of the SAC actor and critic from recorded demonstrations.
 
 Usage: python train_bc.py demo1.pkl demo2.pkl ... [--epochs 150]
-Checkpoints go to checkpoints/bc/. Every --eval-every epochs the actor drives
-one episode in the environment.
+Checkpoints and losses.csv (mean losses per epoch) go to checkpoints/bc/.
+Every --eval-every epochs the actor drives one episode in the environment.
 """
 
 from __future__ import annotations
 
 import argparse
+import csv
+import math
 import pickle
 from pathlib import Path
 
 import numpy as np
 import torch
+from tqdm import tqdm
 
 from mk64_env.wrappers import make_pixel_env
 from src.model import ActorNet, CriticNet
 
 GAMMA = 0.99
 BATCH_SIZE = 256
+WARMUP_FRACTION = 0.05
+LOSS_COLUMNS = ("epoch", "steer_mse", "button_bce", "critic_mse")
 
 
 def discounted_returns(rewards: list[float], dones: list[bool], gamma: float) -> torch.Tensor:
@@ -30,10 +35,16 @@ def discounted_returns(rewards: list[float], dones: list[bool], gamma: float) ->
     return q
 
 
+def warmup_cosine(step: int, warmup_steps: int, total_steps: int) -> float:
+    if step < warmup_steps:
+        return (step + 1) / warmup_steps
+    return 0.5 * (1 + math.cos(math.pi * (step - warmup_steps) / max(1, total_steps - warmup_steps)))
+
+
 def load_demos(paths: list[str], device: torch.device):
     """Concatenate observations, actions, and returns from the recordings."""
     obs, actions, returns = [], [], []
-    for path in paths:
+    for path in tqdm(paths, desc="Loading recordings", unit="file"):
         with open(path, "rb") as f:
             data = pickle.load(f)
         obs.append(torch.from_numpy(np.stack(data["obs"])).float().div(255))
@@ -66,7 +77,7 @@ def main() -> None:
     parser.add_argument("recordings", nargs="+")
     parser.add_argument("--course", default="LuigiRaceway")
     parser.add_argument("--epochs", type=int, default=150)
-    parser.add_argument("--eval-every", type=int, default=150)
+    parser.add_argument("--eval-every", type=int, default=150, help="epochs between evaluation episodes, or 0 to disable them")
     parser.add_argument("--checkpoint-dir", default="checkpoints/bc")
     args = parser.parse_args()
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -78,13 +89,18 @@ def main() -> None:
     actor_lr, critic_lr = 5e-4, 1e-5
     actor_optimizer = torch.optim.Adam(actor.parameters(), lr=actor_lr)
     critic_optimizer = torch.optim.Adam(critic.parameters(), lr=critic_lr)
-    actor_scheduler = torch.optim.lr_scheduler.ExponentialLR(actor_optimizer, 0.99)
-    critic_scheduler = torch.optim.lr_scheduler.ExponentialLR(critic_optimizer, 0.99)
+    total_steps = args.epochs * math.ceil(len(order) / BATCH_SIZE)
+    schedule = lambda step: warmup_cosine(step, round(WARMUP_FRACTION * total_steps), total_steps)
+    actor_scheduler = torch.optim.lr_scheduler.LambdaLR(actor_optimizer, schedule)
+    critic_scheduler = torch.optim.lr_scheduler.LambdaLR(critic_optimizer, schedule)
     checkpoint_dir = Path(args.checkpoint_dir)
     checkpoint_dir.mkdir(parents=True, exist_ok=True)
 
-    for epoch in range(1, args.epochs + 1):
+    loss_rows: list[tuple[float, ...]] = []
+    progress = tqdm(range(1, args.epochs + 1), desc="Training", unit="epoch")
+    for epoch in progress:
         np.random.shuffle(order)
+        loss_sums = torch.zeros(3, device=device)
         for start in range(0, len(order), BATCH_SIZE):
             idx = order[start : start + BATCH_SIZE]
             obs, action, q = obs_all[idx], action_all[idx], q_all[idx]
@@ -99,14 +115,22 @@ def main() -> None:
             (loss_c + loss_d + loss_q).backward()
             actor_optimizer.step()
             critic_optimizer.step()
-        print(f"epoch {epoch:4d} actor loss {loss_c.item() + loss_d.item():.4f} critic loss {loss_q.item():.4f}")
-        if actor_scheduler.get_last_lr()[0] > actor_lr * 1e-2:
             actor_scheduler.step()
             critic_scheduler.step()
-        if epoch % args.eval_every == 0:
+            loss_sums += torch.stack([loss_c, loss_d, loss_q]).detach() * len(idx)
+        steer_mse, button_bce, critic_mse = (loss_sums / len(order)).tolist()
+        loss_rows.append((epoch, steer_mse, button_bce, critic_mse))
+        progress.set_postfix(actor_loss=f"{steer_mse + button_bce:.4f}", critic_loss=f"{critic_mse:.4f}")
+        evaluating = args.eval_every > 0 and epoch % args.eval_every == 0
+        if evaluating or epoch == args.epochs:
             torch.save(actor.state_dict(), checkpoint_dir / f"actor_{epoch}.pth")
             torch.save(critic.state_dict(), checkpoint_dir / f"critic_{epoch}.pth")
-            print(f"epoch {epoch} evaluation reward {evaluate(actor, args.course, device):.2f}")
+        if evaluating:
+            tqdm.write(f"epoch {epoch} evaluation reward {evaluate(actor, args.course, device):.2f}")
+    with open(checkpoint_dir / "losses.csv", "w", newline="") as f:
+        writer = csv.writer(f)
+        writer.writerow(LOSS_COLUMNS)
+        writer.writerows(loss_rows)
 
 
 if __name__ == "__main__":
