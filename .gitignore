@@ -4,6 +4,8 @@ __pycache__/
 *.pth
 *.pkl
 .venv/
+.venv-d3/
+models/
 RL_env/
 runs/
 checkpoints/
