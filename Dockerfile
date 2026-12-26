@@ -15,7 +15,7 @@ COPY scripts ./scripts
 COPY tests ./tests
 COPY src ./src
 COPY colab ./colab
-COPY train_sac.py train_bc.py multitrack_sac.py evaluate_checkpoint.py test.py grad_cam.py GetExpertData.py ReplayExpertData.py ./
+COPY train_sac.py train_bc.py multitrack_sac.py evaluate_checkpoint.py test.py grad_cam.py GetExpertData.py ReplayExpertData.py record_interventions.py ./
 RUN case ",${EXTRAS}," in \
         *,train,*) python -m pip install --no-cache-dir 'torch>=2.4' --index-url https://download.pytorch.org/whl/cpu ;; \
     esac && python -m pip install --no-cache-dir -e ".[${EXTRAS}]"

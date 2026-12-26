@@ -98,8 +98,9 @@ the training scripts use.
 | `train_sac.py` | Soft Actor-Critic with the hybrid action space |
 | `multitrack_sac.py` | Train a shared SAC policy with course-balanced replay |
 | `evaluate_checkpoint.py` | Evaluate an actor or full SAC checkpoint and save per-race statistics |
-| `test.py` | Preview an actor or record a video |
-| `GetExpertData.py` | Record a gamepad demonstration to a pickle |
+| `test.py` | Evaluate a saved actor or the d3-mini policy and optionally record video |
+| `GetExpertData.py` | Record a gamepad or keyboard demonstration to a pickle |
+| `record_interventions.py` | Record keyboard corrections when a learned policy stalls |
 | `ReplayExpertData.py` | Replay a demonstration |
 | `train_bc.py` | Behavior cloning from demonstrations |
 | `grad_cam.py` | Grad-CAM video of a demonstration |
@@ -144,8 +145,8 @@ to the BC-initialized run. The two runs use the same RL step budget.
 
 ### Behavior cloning
 
-Record demonstrations with one gamepad on a graphical Linux session. Repeat
-the recording command for each demonstration and select its course with
+Record demonstrations in a graphical Linux session using a gamepad or
+`--keyboard`. Repeat the recording command for each demonstration and select its course with
 `--course`. Train on one course's files for a specialist or pass recordings
 from all four training courses to fit a joint model. In the BC trainer,
 `--course` only selects the course for periodic evaluation.
@@ -161,10 +162,16 @@ python -u train_bc.py demos/joint/*.pkl --seed 42 --epochs 200 \
   --eval-every 0 --checkpoint-dir checkpoints/bc-joint
 ```
 
-Both commands save the final actor and critic. A single run loads all
+Both commands save the final actor and critic and write per-epoch losses
+to `losses.csv`. A single run loads all
 recordings into memory. The original human demonstrations are a separate
 input. New recordings allow training from scratch and will produce new
 BC weights.
+
+To collect corrections, run `python record_interventions.py checkpoints/bc-luigi/actor_200.pth interventions/luigi --course LuigiRaceway`.
+When the actor stalls, use the keyboard to take over and press Enter to
+save the clip. Pass the saved `clip_*.pkl` files to `train_bc.py` alongside
+the full demonstrations for that course.
 
 ### Multi-track SAC
 
@@ -320,6 +327,29 @@ The historical SAC table used deterministic Choco Mountain runs, small
 joystick sampling on other courses, and a full step cap on Kalimari Desert.
 It also used mixed stopping rules on Mario Raceway and selected training-course
 finishes. A fresh matched run can give different summaries.
+
+## Evaluate d3-mini
+
+The d3-mini policy uses the most recent frames to request a steering score and
+button decisions from a local System One server. Set up the GPU server in a
+separate environment and fetch the model revision used for the project.
+
+```bash
+python3.12 -m venv .venv-d3
+.venv-d3/bin/pip install torch==2.14.1 torchvision==0.29.1 transformers==5.17.0 \
+    'accelerate>=1.10' 'safetensors>=0.6' 'huggingface_hub>=1.0' einops pillow opencv-python-headless \
+    flash-linear-attention==0.5.2 ninja
+CUDA_HOME=/usr/local/cuda PATH=/usr/local/cuda/bin:$PATH CAUSAL_CONV1D_FORCE_BUILD=TRUE MAX_JOBS=8 \
+    .venv-d3/bin/pip install --no-build-isolation causal-conv1d==1.7.0
+.venv-d3/bin/hf download vllm-sr/d3-mini --revision df99bf4ca4418bc6908ee68e9b7479af1f3b8800 \
+    --local-dir models/d3-mini
+bash scripts/serve_d3.sh --hold 4
+```
+
+In a separate shell with the training environment active, run
+`python test.py --d3-url http://127.0.0.1:8000 --d3-hold 4 --course LuigiRaceway`.
+Keep `--d3-hold` aligned with the server's warmup setting. The evaluator writes
+decision and episode records to `outputs/eval/`.
 
 ## Live preview over VNC
 
