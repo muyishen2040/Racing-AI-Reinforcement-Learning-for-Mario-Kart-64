@@ -252,38 +252,26 @@ python colab/checkpoint_mirror.py checkpoints/luigi/latest.pt \
 Omit `--once` to mirror periodically while the trainer runs. Save a separate
 named copy before resuming from a checkpoint you want to preserve.
 
-## Evaluate checkpoints from Google Drive
+## Evaluate released checkpoints
 
-Use a downloaded file on Linux or a path on mounted Drive. In Colab, mount the
-authorized account in a Python cell, then run the shell commands from the
-repository. Prefix shell commands with `!` if running them in notebook cells.
+Download the weights and `SHA256SUMS.txt` from the
+[final project release](https://github.com/muyishen2040/Racing-AI-Reinforcement-Learning-for-Mario-Kart-64/releases/tag/final-project-v1).
+On Linux, `sha256sum --ignore-missing -c SHA256SUMS.txt` verifies the
+assets you downloaded. The four single-track SAC actors are for Luigi
+Raceway, Moo Moo Farm, Koopa Troopa Beach, and Choco Mountain. The
+multi-track release includes the earlier 133,668-step snapshot and
+the 146,207-step checkpoint used in the final report. Use
+`actor_200_joint.pth` to evaluate the joint BC policy, or the Luigi
+BC actor and critic to initialize the `--init-bc` comparison.
+
+Use a downloaded file on Linux or a path on mounted Drive. To use
+Drive in Colab, mount it in a Python cell, then run the shell commands
+from the repository. Prefix shell commands with `!` in notebook cells.
 
 ```python
 from google.colab import drive
 drive.mount("/content/drive")
 ```
-
-The [SAC evaluation checkpoint folder](https://drive.google.com/drive/folders/1RhW2sl2V3yqZOD7qvkpyzv44sDBNLZQL)
-contains actor weights for Luigi Raceway, Moo Moo Farm, Koopa Troopa Beach,
-and Choco Mountain. It also contains the multi-track snapshots at steps
-133,668 and 146,207. The final report's multi-track table uses **step 146,207**.
-The folder requires Drive access and includes a README with checksums for
-the actor files. A [public Luigi Raceway actor](https://github.com/muyishen2040/Racing-AI-Reinforcement-Learning-for-Mario-Kart-64/releases/tag/model-luigi-raceway-step-247898)
-is also available on GitHub.
-
-The [project BC checkpoint folder](https://drive.google.com/drive/folders/18OES_6eu4LWnUS9PQaxakgkl7VC8R8pb)
-contains `actor_200_joint.pth`. The full SAC recovery file for step 146,207
-was saved as `MarioKartAI/mk64-multitrack-resume133668-20261123/latest.pt`
-under My Drive. Files named `latest.pt` can change. Use `sha256sum` to
-verify the source checkpoints:
-
-| Checkpoint | SHA-256 |
-|---|---|
-| Joint BC actor | `1fce09374384adddb53e4f7f70c58649e2e87eea78640decc4ea33b134191e50` |
-| Multi-track SAC recovery file, step 146,207 | `349e2610f97785f32c27b796d756a20167a51b2c595a2f1969e6700b454b81aa` |
-
-Copy large full checkpoints to local runtime storage if direct reads from
-Drive are slow.
 
 **Quick check** using an actor export:
 
