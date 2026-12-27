@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +25,17 @@ def _resolve(value: str | os.PathLike[str] | None, env_var: str, default: Path) 
     if value is not None:
         return Path(value)
     return Path(os.environ.get(env_var, default))
+
+
+@dataclass(frozen=True)
+class EnvSnapshot:
+    """Saved state that MarioKartEnv.restore() returns to."""
+
+    state: bytes
+    steps: int
+    last_progress: float
+    last_frame: np.ndarray
+    held_input: ControllerInput
 
 
 class MarioKartEnv(gym.Env):
@@ -82,6 +94,7 @@ class MarioKartEnv(gym.Env):
         self._last_progress = 0.0
         self._steps = 0
         self._last_frame: np.ndarray | None = None
+        self._last_input = ControllerInput()
 
     @property
     def core(self) -> EmulatorCore:
@@ -119,6 +132,7 @@ class MarioKartEnv(gym.Env):
         self.core.run_frames(1, ControllerInput())
         self.core.load_state(self._start_state)
         self.core.run_frames(1, ControllerInput())
+        self._last_input = ControllerInput()
         state = read_race_state(self.core)
         self._last_progress = state.progress
         self._steps = 0
@@ -138,6 +152,7 @@ class MarioKartEnv(gym.Env):
 
     def _advance(self, controller: ControllerInput):
         self.core.run_frames(self.frame_skip, controller)
+        self._last_input = controller
         state = read_race_state(self.core)
         reward = self.progress_scale * (state.progress - self._last_progress) + self.step_penalty
         self._last_progress = state.progress
@@ -149,6 +164,20 @@ class MarioKartEnv(gym.Env):
     def step(self, action):
         """Hold `action` for frame_skip frames and return the Gymnasium 5-tuple."""
         return self._advance(self.action_to_input(action))
+
+    def snapshot(self) -> EnvSnapshot:
+        return EnvSnapshot(self.core.save_state(), self._steps, self._last_progress, self._last_frame, self._last_input)
+
+    def restore(self, snapshot: EnvSnapshot) -> dict[str, Any]:
+        """Return to `snapshot`. The caller restores wrapper state such as the frame stack."""
+        # The input latched before unserialize leaks into the first frame after it.
+        self.core.run_frames(1, snapshot.held_input)
+        self.core.load_state(snapshot.state)
+        self._steps = snapshot.steps
+        self._last_progress = snapshot.last_progress
+        self._last_frame = snapshot.last_frame
+        self._last_input = snapshot.held_input
+        return self._info(read_race_state(self.core))
 
     def render(self):
         """Return the last full-resolution frame as an RGB array."""

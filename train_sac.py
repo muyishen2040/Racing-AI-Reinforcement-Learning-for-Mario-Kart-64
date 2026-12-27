@@ -12,12 +12,19 @@ import math
 import os
 import random
 import signal
+import sys
+import types
 from collections import deque
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
 import numpy as np
 import torch
+
+# Colab's TensorFlow and Pygame combination can crash when SDL opens X11.
+# TensorBoard provides a supported TensorFlow-free compatibility stub.
+if os.environ.get("MK64_TENSORBOARD_STUB") == "1":
+    sys.modules.setdefault("tensorboard.compat.notf", types.ModuleType("tensorboard.compat.notf"))
 from torch.utils.tensorboard import SummaryWriter
 
 from mk64_env.wrappers import make_pixel_env
@@ -44,6 +51,7 @@ class Config:
     stuck_window: int = 90
     stuck_penalty: float = -10.0
     checkpoint_dir: str = "checkpoints/sac"
+    actor_activation: str = "relu"
 
 
 class ReplayBuffer:
@@ -98,7 +106,7 @@ class SAC:
         self.memory = ReplayBuffer(config.memory_len)
         min_action = torch.tensor([-80.0, -80.0, 0, 0, 0])
         max_action = torch.tensor([80.0, 80.0, 1, 1, 1])
-        self.actor = Actor(device, config.actor_lr, min_action, max_action)
+        self.actor = Actor(device, config.actor_lr, min_action, max_action, activation=config.actor_activation)
         self.critic = Critic(device, config.critic_lr, config.tau)
         self.entropy = Entropy(device, config.entropy_lr, 2)
         # Target entropy in normalized joystick units plus half of the maximum
@@ -190,12 +198,16 @@ class SAC:
         actor = torch.load(directory / "actor_best.pth", map_location=self.device, weights_only=True)
         critic = torch.load(directory / "critic_best.pth", map_location=self.device, weights_only=True)
         alpha = torch.load(directory / "entropy_best.pth", map_location=self.device, weights_only=True)
-        self.actor.actor_net.load_state_dict(actor)
-        self.critic.critic_net.load_state_dict(critic)
-        self.critic.target_net.load_state_dict(critic)
+        self.initialize_networks(actor, critic)
         with torch.no_grad():
             self.entropy.log_alpha.copy_(alpha)
         self.entropy.alpha = self.entropy.log_alpha.exp()
+
+    def initialize_networks(self, actor: dict, critic: dict) -> None:
+        """Copy actor and critic weights for a new run, including the target critic."""
+        self.actor.actor_net.load_state_dict(actor)
+        self.critic.critic_net.load_state_dict(critic)
+        self.critic.target_net.load_state_dict(critic)
 
 
 def evaluate_policy(agent: SAC, config: Config, episodes: int, max_steps: int, should_stop):
@@ -229,9 +241,12 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--course", default=None)
     parser.add_argument("--episodes", type=int, default=None, help="total episode target (including previous episodes)")
+    parser.add_argument("--total-steps", type=int, help="stop and save at this total training step")
+    parser.add_argument("--seed", type=int, help="random seed for a new run")
     parser.add_argument("--memory-len", type=int, default=None)
     parser.add_argument("--warmup", type=int, default=None, help="steps before updates start")
     parser.add_argument("--checkpoint-dir", default=None)
+    parser.add_argument("--log-dir", default=None, help="TensorBoard log directory (default: under runs/)")
     parser.add_argument("--checkpoint-every", type=int, default=1000, help="save recovery state at least every N steps")
     parser.add_argument("--eval-every", type=int, default=20, help="evaluate every N completed episodes; 0 disables")
     parser.add_argument("--eval-episodes", type=int, default=3)
@@ -239,12 +254,20 @@ def main() -> None:
     resume = parser.add_mutually_exclusive_group()
     resume.add_argument("--resume", nargs="?", const="", default=None, metavar="PATH", help="resume a trusted recovery checkpoint (default: checkpoint-dir/latest.pt)")
     resume.add_argument("--init-from", metavar="DIR", help="initialize a new run from legacy best weights")
+    resume.add_argument("--init-from-checkpoint", type=Path, metavar="PATH",
+                        help="copy actor and critic from a trusted full SAC checkpoint; reset entropy and replay")
+    resume.add_argument("--init-bc", nargs=2, type=Path, metavar=("ACTOR", "CRITIC"),
+                        help="copy BC actor and critic weights; start with fresh entropy and replay")
     parser.add_argument("--preview", action="store_true", help="show emulator frames in a window")
     parser.add_argument("--preview-every", type=int, default=4, help="update the window every N steps")
     parser.add_argument("--forward-bias", type=float, default=None, help="set the initial/resumed A-button bias (it remains trainable)")
     args = parser.parse_args()
     if args.checkpoint_every < 1:
         parser.error("--checkpoint-every must be at least 1")
+    if args.total_steps is not None and args.total_steps < 1:
+        parser.error("--total-steps must be positive")
+    if args.seed is not None and (not 0 <= args.seed < 2**32 or args.resume is not None):
+        parser.error("--seed must be between 0 and 2**32-1 and used only for a new run")
     if args.forward_bias is not None and not math.isfinite(args.forward_bias):
         parser.error("--forward-bias must be finite")
     if args.eval_every < 0 or args.eval_episodes < 1 or args.eval_max_steps < 1:
@@ -252,6 +275,7 @@ def main() -> None:
     checkpoint_dir = Path(args.checkpoint_dir or Config.checkpoint_dir)
     recovery_path = checkpoint_dir / "latest.pt"
     saved = None
+    initial = None
     if args.resume is not None:
         source = Path(args.resume) if args.resume else recovery_path
         if not source.is_file():
@@ -261,6 +285,8 @@ def main() -> None:
         saved = torch.load(source, map_location="cpu", weights_only=False)
         if saved.get("version") != 1:
             parser.error("unsupported recovery checkpoint version")
+        if args.total_steps is not None and args.total_steps <= saved["step"]:
+            parser.error("--total-steps must be higher than the checkpoint step")
         config = Config(**saved["config"])
         for option, saved_value, name in ((args.course, config.course, "course"),
                                           (args.memory_len, config.memory_len, "memory-len"),
@@ -280,10 +306,19 @@ def main() -> None:
                         memory_len=args.memory_len if args.memory_len is not None else Config.memory_len,
                         replay_buffer_warmup=args.warmup if args.warmup is not None else Config.replay_buffer_warmup,
                         checkpoint_dir=str(checkpoint_dir))
+        if args.init_from_checkpoint is not None:
+            initial = torch.load(args.init_from_checkpoint, map_location="cpu", weights_only=False, mmap=True)
+            if initial.get("version") != 1:
+                parser.error("expected a full single-course SAC checkpoint")
+            config.actor_activation = initial["config"].get("actor_activation", "relu")
+        if args.seed is not None:
+            random.seed(args.seed)
+            np.random.seed(args.seed)
+            torch.manual_seed(args.seed)
     if config.memory_len < 1 or config.episodes < 1 or config.replay_buffer_warmup < 0:
         parser.error("episodes and memory-len must be positive; warmup cannot be negative")
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    writer = SummaryWriter()
+    writer = SummaryWriter(log_dir=args.log_dir)
     preview = LivePreview(args.preview_every) if args.preview else None
     env = make_pixel_env(config.course, config.frame_skip, 128, config.stack_frames, render_mode="rgb_array" if preview else None)
     agent = SAC(config, device)
@@ -299,6 +334,16 @@ def main() -> None:
         if args.init_from:
             agent.load_legacy_weights(Path(args.init_from))
             print("Initialized from legacy weights; optimizer and replay buffer start fresh.", flush=True)
+        elif initial is not None:
+            agent.initialize_networks(initial["actor"], initial["critic"])
+            print(f"Initialized from {initial['config']['course']} step {initial['step']} "
+                  "with fresh optimizers, entropy and replay.", flush=True)
+            del initial
+        elif args.init_bc:
+            actor, critic = (torch.load(path, map_location="cpu", weights_only=True) for path in args.init_bc)
+            agent.initialize_networks(actor, critic)
+            del actor, critic
+            print("Initialized from BC with fresh optimizers, entropy and replay.", flush=True)
         start_episode, cur_step, best_reward, best_eval_progress = 0, 0, -np.inf, -math.inf
     if args.forward_bias is not None:
         set_forward_bias(agent, args.forward_bias)
@@ -339,6 +384,8 @@ def main() -> None:
                 total_q += q_loss
                 total_policy += policy_loss
                 total_alpha += alpha_loss
+            if cur_step == args.total_steps:
+                stop_requested = True
             if not done and (stop_requested or cur_step - last_saved_step >= args.checkpoint_every):
                 agent.save_training_state(recovery_path, episode=episode, step=cur_step, best_reward=best_reward, best_eval_progress=best_eval_progress)
                 last_saved_step = cur_step

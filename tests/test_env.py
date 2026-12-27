@@ -1,5 +1,8 @@
 """Integration tests that drive the real core. They need cores/ and roms/."""
 
+import os
+from pathlib import Path
+
 import numpy as np
 import pytest
 
@@ -9,7 +12,9 @@ from mk64_env.env import DEFAULT_CORE, DEFAULT_ROM
 pytestmark = [
     pytest.mark.emulator,
     pytest.mark.skipif(
-        not (DEFAULT_CORE.is_file() and DEFAULT_ROM.is_file()), reason="core or ROM missing"
+        not (Path(os.environ.get("MK64_CORE", DEFAULT_CORE)).is_file()
+             and Path(os.environ.get("MK64_ROM", DEFAULT_ROM)).is_file()),
+        reason="core or ROM missing",
     ),
 ]
 

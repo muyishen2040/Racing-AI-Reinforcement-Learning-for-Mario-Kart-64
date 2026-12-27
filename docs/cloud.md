@@ -13,7 +13,9 @@ docker build -t mk64-env .                                   # test extras only
 docker build -t mk64-env --build-arg EXTRAS=train,test .     # adds torch and the training scripts
 mkdir -p roms outputs cache
 cp /path/to/your/rom roms/marioKart.n64
-docker run --rm -v ./roms:/app/roms:ro -v ./outputs:/app/outputs -v ./cache:/app/cache mk64-env
+bash scripts/fetch_core.sh /path/to/pinned/mupen64plus_next_libretro.so
+docker run --rm -v ./cores:/app/cores:ro -v ./roms:/app/roms:ro \
+  -v ./outputs:/app/outputs -v ./cache:/app/cache mk64-env
 ```
 
 The default command runs `scripts/smoke_test.py` and writes screenshots and
@@ -21,10 +23,10 @@ The default command runs `scripts/smoke_test.py` and writes screenshots and
 way, for example `python train_sac.py --episodes 50`. Mount `cache/` so the
 savestates survive container restarts.
 
-The build downloads the pinned core with `scripts/fetch_core.sh`, so it
-fails when the libretro nightly has moved on. `.dockerignore` excludes
-`roms/`, and the build fails if a ROM reaches the image anyway. Never put the
-ROM in the image, a registry, or Git.
+The container reads the core and ROM from read-only mounts. For training,
+keep the checkpoints and TensorBoard logs by choosing output directories
+under the mounted `/app/outputs`. For evaluation, mount any additional
+model directory read-only and pass the checkpoint's container path.
 
 There is no display server or VNC. To look at the game, copy
 `outputs/smoke/*.png` back, or record an episode with
